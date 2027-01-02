@@ -4,6 +4,7 @@
 - every action is pinned to a full commit, because a tag can be moved
 - every workflow states its permissions, and none is given broad write access
 - Python packages are installed from hash-checked lock files
+- base images and the images Compose runs are pinned to a digest
 """
 
 from __future__ import annotations
@@ -12,7 +13,8 @@ import re
 import sys
 from pathlib import Path
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)")
 PINNED = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 
@@ -34,6 +36,15 @@ def problems(text: str) -> list[str]:
     return found
 
 
+def unpinned_images(text: str) -> list[str]:
+    """In a Dockerfile or Compose file. Images built here are tagged :dev."""
+    images = re.findall(r"^\s*(?:FROM(?:\s+--\S+)*|image:)\s+(\S+)", text, re.MULTILINE)
+    stages = re.findall(r"^FROM\s.*\sAS\s+(\S+)", text, re.MULTILINE | re.IGNORECASE)
+    return [f"{image} is not pinned to a digest" for image in images
+            if not re.search(r"@sha256:[0-9a-f]{64}$", image)
+            and not image.endswith(":dev") and image not in stages]
+
+
 def self_test() -> None:
     sha = "a" * 40
     ok = f"permissions:\n  contents: read\n  - uses: a/b@{sha} # v1\n  - uses: ./local\n"
@@ -42,13 +53,19 @@ def self_test() -> None:
                 "on: pull_request_target\n", "  - run: pip install x\n"):
         assert problems(ok + bad), bad
     assert problems("on: push\n")
+    pinned = "a:1@sha256:" + "b" * 64
+    assert unpinned_images(f"FROM {pinned} AS build\nFROM build\n  image: x:dev\n") == []
+    assert len(unpinned_images("FROM a:1 AS build\nFROM --platform=x b\n  image: c:2\n")) == 3
 
 
 def main() -> int:
     self_test()
     files = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
     bad = [f"{path.name}: {p}" for path in files for p in problems(path.read_text())]
-    print("\n".join(bad) or f"{len(files)} workflow(s) follow the rules")
+    image_files = [ROOT / "compose.yaml", *ROOT.glob("*/Dockerfile")]
+    bad += [f"{path.relative_to(ROOT)}: {p}" for path in image_files
+            for p in unpinned_images(path.read_text())]
+    print("\n".join(bad) or f"{len(files)} workflow(s) and {len(image_files)} image file(s) follow the rules")
     return 1 if bad or not files else 0
 
 
