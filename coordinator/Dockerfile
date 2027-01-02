@@ -2,7 +2,7 @@
 # Two stages: a build image with the toolchain and vcpkg, and a runtime image
 # holding only the binary.
 
-FROM ubuntu:24.04 AS build
+FROM ubuntu:26.04 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential ca-certificates cmake curl git jq ninja-build pkg-config \
         tar unzip zip \
@@ -25,7 +25,7 @@ COPY . .
 RUN cmake --preset release -DBUILD_TESTING=OFF \
     && cmake --build --preset release --target coordinator
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/build/release/coordinator /usr/local/bin/coordinator
