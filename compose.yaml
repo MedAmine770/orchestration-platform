@@ -65,7 +65,7 @@ services:
               --profile, /app/profiles/sim-cuda.json, --token-file, /run/secrets/cluster_token]
 
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.17.0
     volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
     ports: ["127.0.0.1:9090:9090"]
     depends_on: [coordinator]
