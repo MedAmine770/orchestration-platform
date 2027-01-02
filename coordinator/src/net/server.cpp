@@ -21,6 +21,8 @@ using tcp = asio::ip::tcp;
 
 namespace {
 
+constexpr auto kAcceptRetryDelay = std::chrono::milliseconds(250);
+
 std::array<unsigned char, 32> sha256(std::string_view s) {
     boost::hash2::sha2_256 h;
     h.update(s.data(), s.size());
@@ -45,7 +47,9 @@ Server::Server(asio::io_context& ioc, ServerConfig config, const metrics::Regist
       jobs_(config_.jobs, nodes_, policy_, metrics),
       rng_(std::random_device{}()),
       api_(jobs_, nodes_, [this] { return uuid_v4(rng_); }),
-      deadline_timer_(ioc) {
+      deadline_timer_(ioc),
+      accept_retry_(ioc),
+      admin_accept_retry_(ioc) {
     if (config_.admin_port) {
         admin_acceptor_.emplace(
             ioc, tcp::endpoint(asio::ip::make_address(config_.bind_address), *config_.admin_port));
@@ -76,10 +80,17 @@ std::optional<unsigned short> Server::admin_port() const {
 void Server::accept(tcp::acceptor& acceptor, Listener listener) {
     const auto on_accept = [this, &acceptor, listener](boost::system::error_code ec,
                                                        tcp::socket socket) {
+        if (ec == asio::error::operation_aborted) return;  // shutting down
         if (ec) {
-            if (ec != asio::error::operation_aborted) {
-                std::cerr << "accept failed: " << ec.message() << '\n';
-            }
+            // Usually out of file descriptors, which passes. Not listening again would
+            // leave this port dead until a restart; retrying at once would spin.
+            std::cerr << "accept failed: " << ec.message() << "; listening again shortly\n";
+            asio::steady_timer& pause =
+                listener == Listener::admin ? admin_accept_retry_ : accept_retry_;
+            pause.expires_after(kAcceptRetryDelay);
+            pause.async_wait([this, &acceptor, listener](boost::system::error_code stop) {
+                if (!stop) accept(acceptor, listener);
+            });
             return;
         }
         std::make_shared<HttpSession>(std::move(socket), *this, listener)->run();
