@@ -8,8 +8,10 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its old run. Every commit on main finishes,
+# because a release needs the results of its own commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -20,6 +22,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/check_workflows.py
+      - run: scripts/release_gate.py --self-test
 
   format:
     runs-on: ubuntu-24.04
@@ -167,8 +170,8 @@ jobs:
       # on OS or sanitizer.
       - name: Validate /metrics output with promtool
         if: runner.os == 'Linux' && matrix.preset == 'debug-asan'
-        working-directory: coordinator
         run: |
           set -o pipefail
-          ./build/${{ matrix.preset }}/tests/metrics_sample \
-            | docker run --rm -i --entrypoint promtool prom/prometheus:v3.5.0 check metrics
+          image=$(grep -o 'prom/prometheus:[^ ]*' compose.yaml)
+          coordinator/build/${{ matrix.preset }}/tests/metrics_sample \
+            | docker run --rm -i --entrypoint promtool "$image" check metrics
