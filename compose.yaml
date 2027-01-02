@@ -71,7 +71,7 @@ services:
     depends_on: [coordinator]
 
   grafana:
-    image: grafana/grafana:12.1.1
+    image: grafana/grafana:13.4.1
     environment:
       # Anonymous read-only access and no login form: the dashboard opens with
       # zero clicks, and nothing can be edited except through the committed files.
