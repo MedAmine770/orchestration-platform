@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -73,8 +74,12 @@ struct Job {
     std::optional<std::int32_t> exit_code;
 
     Clock::time_point submitted_at;
-    Clock::time_point queued_at;                // latest entry into QUEUED
-    std::optional<Clock::time_point> deadline;  // T_ack in ASSIGNED, T_start in STARTING
+    Clock::time_point queued_at;  // latest entry into QUEUED
+    // T_ack in ASSIGNED, T_start in STARTING, the run deadline in RUNNING.
+    std::optional<Clock::time_point> deadline;
+    // When the current attempt started running. Wall-clock time, because it has to
+    // mean something to the process that takes over after a restart.
+    std::optional<std::chrono::system_clock::time_point> started_at;
     std::vector<Attempt> attempts;
     std::uint64_t seq = 0;  // submission order, for the FIFO scan
 };
@@ -110,6 +115,12 @@ struct JobsConfig {
     Clock::duration ack_timeout = std::chrono::seconds(2);
     Clock::duration start_timeout = std::chrono::seconds(120);
     std::uint32_t default_max_retries = 2;
+    // The worker enforces max_runtime_s. If nothing is heard this long after that,
+    // the job fails: a stuck worker that keeps sending heartbeats must not hold it
+    // forever. It covers delivering results, which happens before `finished`.
+    Clock::duration run_grace = std::chrono::seconds(120);
+    std::function<std::chrono::system_clock::time_point()> wall_clock =
+        std::chrono::system_clock::now;
     // Failure detection (DESIGN.md §10), measured from a node's last heartbeat.
     Clock::duration suspect_after = std::chrono::seconds(3);  // no new placements
     Clock::duration dead_after = std::chrono::seconds(5);     // its jobs are requeued
@@ -160,7 +171,7 @@ class Jobs {
     MessageResult on_finished(const NodeId& from, const protocol::Finished& msg,
                               Clock::time_point now);
 
-    // Fires expired T_ack / T_start timers and heartbeat deadlines. The caller
+    // Fires expired T_ack / T_start / run timers and heartbeat deadlines. The caller
     // arms one timer for next_deadline() and calls tick() when it fires.
     void tick(Clock::time_point now);
     std::optional<Clock::time_point> next_deadline() const;
@@ -199,7 +210,9 @@ class Jobs {
     void unplace(Job& job, std::string_view outcome, bool send_cancel);
     void infrastructure_failure(Job& job, std::string_view reason, bool send_cancel,
                                 Clock::time_point now);
-    void finish(Job& job, JobState terminal, std::string reason);
+    // still_running: the worker may be working on it, so it is told to stop.
+    void finish(Job& job, JobState terminal, std::string reason, bool still_running = false);
+    Clock::duration run_allowance(const Job& job) const;
     void fail_node(const NodeId& id, Clock::time_point now);
     void check_heartbeats(Clock::time_point now);
     void check_recovery(Clock::time_point now);
@@ -218,7 +231,7 @@ class Jobs {
     // Indexes kept in step with job.state by enter()/leave() only.
     std::set<std::pair<std::uint64_t, JobId>> queue_;  // QUEUED, in submission order
     std::set<JobId> unschedulable_;
-    std::set<JobId> timed_;  // ASSIGNED or STARTING
+    std::set<JobId> timed_;  // ASSIGNED, STARTING or RUNNING
     std::vector<Effect> effects_;
     std::uint64_t next_seq_ = 0;
 

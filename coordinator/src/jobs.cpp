@@ -72,7 +72,7 @@ CancelResult Jobs::cancel(const JobId& id, Clock::time_point now) {
     if (job.state == JobState::cancelled) return CancelResult::already_cancelled;
     if (is_terminal(job.state)) return CancelResult::already_terminal;
 
-    finish(job, JobState::cancelled, "cancelled by request");
+    finish(job, JobState::cancelled, "cancelled by request", true);
     schedule(now);  // its slot may be free now
     return CancelResult::cancelled;
 }
@@ -224,7 +224,8 @@ MessageResult Jobs::on_started(const NodeId& from, const protocol::Started& msg,
         (msg.image_pulled ? metrics_.start_latency_pulled : metrics_.start_latency_cached)
             .observe(*attempt.start_latency);
     }
-    job->deadline.reset();
+    job->started_at = config_.wall_clock();
+    job->deadline = now + run_allowance(*job);
     set_state(*job, JobState::running);
     return MessageResult::accepted;
 }
@@ -260,6 +261,11 @@ void Jobs::tick(Clock::time_point now) {
     for (const JobId& id : timed) {
         Job& job = jobs_.at(id);
         if (!job.deadline || *job.deadline > now) continue;
+        if (job.state == JobState::running) {
+            // Not retried: the work may have been done, and could fail the same way.
+            finish(job, JobState::failed, "run deadline exceeded", true);
+            continue;
+        }
         // The worker may still be working on it, so it gets a cancel.
         infrastructure_failure(
             job, job.state == JobState::assigned ? "ack_timeout" : "start_timeout", true, now);
@@ -304,6 +310,7 @@ void Jobs::enter(Job& job, JobState state) {
             break;
         case JobState::assigned:
         case JobState::starting:
+        case JobState::running:
             timed_.insert(id);
             break;
         default:
@@ -366,6 +373,11 @@ void Jobs::unplace(Job& job, std::string_view outcome, bool send_cancel) {
     job.attempts.back().outcome = outcome;
     job.node.reset();
     job.deadline.reset();
+    job.started_at.reset();
+}
+
+Clock::duration Jobs::run_allowance(const Job& job) const {
+    return std::chrono::seconds(job.spec.max_runtime_s) + config_.run_grace;
 }
 
 // Node death, T_ack or T_start (DESIGN.md §5.3): spends one retry, then
@@ -384,12 +396,11 @@ void Jobs::infrastructure_failure(Job& job, std::string_view reason, bool send_c
     enqueue(job, now);
 }
 
-void Jobs::finish(Job& job, JobState terminal, std::string reason) {
-    // A job still on a live node is told to stop (only cancel reaches here
-    // with work possibly running; a finished message means it already ended).
+void Jobs::finish(Job& job, JobState terminal, std::string reason, bool still_running) {
+    // A dead node gets no cancel. If it comes back with this attempt, it is stale.
     const Node* node = job.node ? registry_.find(*job.node) : nullptr;
     const bool on_live_node = node != nullptr && node->health != Health::dead;
-    unplace(job, to_string(terminal), terminal == JobState::cancelled && on_live_node);
+    unplace(job, to_string(terminal), still_running && on_live_node);
     job.reason = std::move(reason);
     set_state(job, terminal);
 }
@@ -453,7 +464,19 @@ void Jobs::restore(std::vector<Job> restored, Clock::time_point now) {
         }
         job.attempts.back().spans_restart = true;
         recovering_[id] = now + config_.recovery_window;
-        if (job.state != JobState::running) job.deadline = now + config_.recovery_window;
+        if (job.state == JobState::running) {
+            // The time already used counts, so restarts can't extend a job. Clamped,
+            // because the wall clock may have been changed. Jobs stored by older
+            // versions have no start time and get the whole allowance.
+            const Clock::duration allowance = run_allowance(job);
+            const Clock::duration used = job.started_at
+                                             ? std::chrono::duration_cast<Clock::duration>(
+                                                   config_.wall_clock() - *job.started_at)
+                                             : Clock::duration::zero();
+            job.deadline = now + allowance - std::clamp(used, Clock::duration::zero(), allowance);
+        } else {
+            job.deadline = now + config_.recovery_window;
+        }
         enter(job, job.state);
     }
     // Nothing durable changed: QUEUED vs UNSCHEDULABLE is recomputed on every start.
