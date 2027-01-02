@@ -12,20 +12,20 @@ the worker protocol is in [proto/PROTOCOL.md](proto/PROTOCOL.md).
 
 ## Results
 
-**Setup: a single host over loopback.** Apple M4 Pro, macOS 15.3, Docker Desktop
+**Setup: a single host over loopback.** Apple M4 Pro, macOS 27.2, Docker Desktop
 29.6 (Linux VM with 14 CPUs and 8 GB). The coordinator (release build), 3 workers
 (5 slots) and the job containers all run on that one machine, so network latency
 is not included. Job state is persisted with SQLite (`synchronous=FULL`) on the
-Docker VM's disk. One run of [`bench/bench.py`](bench/bench.py) at `455aded`:
+Docker VM's disk. One run of [`bench/bench.py`](bench/bench.py) at `8b936ef` (v0.3.0):
 
 | Scenario | Metric | n | p50 | p95 | p99 |
 |---|---|---|---|---|---|
-| Idle (one job at a time) | Dispatch (placed → `ack`, incl. fsync) | 50 | 1.31 ms | 2.52 ms | 4.28 ms |
-| | Start, cached image (queued → `started`) | 50 | 105 ms | 121 ms | 128 ms |
-| Burst (100 jobs onto 5 slots) | Queue wait (queued → placed) | 100 | 4.63 s | 9.14 s | 9.64 s |
-| | Dispatch | 100 | 1.69 ms | 3.59 ms | 14.6 ms |
-| Cold start (image pulled) | Start, pulled image | 10 | 3.03 s | max 3.80 s | |
-| Worker crash (`docker kill`) | Time to reassign | 5 | 108 ms | max 112 ms | |
+| Idle (one job at a time) | Dispatch (placed → `ack`, incl. fsync) | 50 | 1.12 ms | 1.98 ms | 4.05 ms |
+| | Start, cached image (queued → `started`) | 50 | 140 ms | 150 ms | 175 ms |
+| Burst (100 jobs onto 5 slots) | Queue wait (queued → placed) | 100 | 4.45 s | 8.88 s | 9.27 s |
+| | Dispatch | 100 | 1.27 ms | 2.97 ms | 4.24 ms |
+| Cold start (image pulled) | Start, pulled image | 10 | 3.07 s | max 3.26 s | |
+| Worker crash (`docker kill`) | Time to reassign | 5 | 111 ms | max 136 ms | |
 | Worker hang (`docker pause`) | Time to detect / to reassign | 5 | 4.82 / 4.82 s | max 4.82 / 4.82 s | |
 
 - **Percentiles are exact** (nearest rank) over the coordinator's own per-attempt
@@ -34,15 +34,16 @@ Docker VM's disk. One run of [`bench/bench.py`](bench/bench.py) at `455aded`:
   samples and the method: [bench/results/latest.md](bench/results/latest.md),
   [bench/README.md](bench/README.md).
 - **Dispatch includes the write-ahead commit.** An `assign` leaves only after the
-  assignment is fsynced (DESIGN.md §8.2), which is most of dispatch's ~1.3 ms, and the
-  burst's 14.6 ms p99 (max 24.9 ms) is that fsync's tail. Group commit keeps one fsync
+  assignment is fsynced (DESIGN.md §8.2), which is most of dispatch's ~1.1 ms. Its tail
+  varies between runs: an earlier one had a burst p99 of 14.6 ms. Group commit keeps one fsync
   per batch of events rather than one per event. Without persistence, the same
   benchmark measured 0.29 ms p50 (results in `bench/results/`).
 - **Under the burst, the backlog shows up as queue wait**, a capacity question, while
-  dispatch stays in milliseconds. Submissions ran at 423/s, because a `201` is sent
+  dispatch stays in milliseconds. Submissions ran at 436/s, because a `201` is sent
   only once the job is on disk.
-- **A cached start is about 100 ms, almost all Docker** creating and starting the
-  container. A cold start adds the registry pull, so it depends on the network.
+- **A cached start is about 140 ms, almost all Docker** creating and starting the
+  container. It was 105 ms on macOS 15.3; v0.2.0 takes just as long as v0.3.0 on this
+  system. A cold start adds the registry pull, so it depends on the network.
 - **Crash numbers are dominated by the `docker kill` command itself** (about 105 ms;
   reported in its own row in the full results). The socket closing is noticed almost
   immediately.
