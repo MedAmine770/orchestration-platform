@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 # Used to build our own package, so it is locked like everything else.
 build=$(mktemp)
 trap 'rm -f "$build"' EXIT
-echo 'setuptools==80.9.0' > "$build"
+echo 'setuptools==84.1.0' > "$build"
 
 lock() {  # lock OUTPUT ARGS...
     local output=$1
