@@ -21,6 +21,8 @@ using tcp = asio::ip::tcp;
 
 namespace {
 
+constexpr auto kAcceptRetryDelay = std::chrono::milliseconds(250);
+
 std::array<unsigned char, 32> sha256(std::string_view s) {
     boost::hash2::sha2_256 h;
     h.update(s.data(), s.size());
@@ -76,10 +78,15 @@ std::optional<unsigned short> Server::admin_port() const {
 void Server::accept(tcp::acceptor& acceptor, Listener listener) {
     const auto on_accept = [this, &acceptor, listener](boost::system::error_code ec,
                                                        tcp::socket socket) {
+        if (ec == asio::error::operation_aborted) return;  // shutting down
         if (ec) {
-            if (ec != asio::error::operation_aborted) {
-                std::cerr << "accept failed: " << ec.message() << '\n';
-            }
+            // Usually out of file descriptors, which passes. Not listening again would
+            // leave this port dead until a restart; retrying at once would spin.
+            std::cerr << "accept failed: " << ec.message() << "; listening again shortly\n";
+            const auto pause = std::make_shared<asio::steady_timer>(ioc_, kAcceptRetryDelay);
+            pause->async_wait([this, &acceptor, listener, pause](boost::system::error_code stop) {
+                if (!stop) accept(acceptor, listener);
+            });
             return;
         }
         std::make_shared<HttpSession>(std::move(socket), *this, listener)->run();
