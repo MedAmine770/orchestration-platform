@@ -124,3 +124,16 @@ def test_metrics_track_connected_nodes(coordinator):
 
     asyncio.run(scenario())
     eventually(lambda: scrape(coordinator, ALIVE) == 0)
+
+
+def test_client_text_cannot_forge_log_lines(coordinator):
+    async def scenario():
+        async with connect(coordinator.ws_url) as ws:
+            await ws.send(hello("wrong-token", "x\nnode admin connected\x1b[2J" + "y" * 500))
+            with pytest.raises(ConnectionClosed):
+                await ws.recv()
+
+    asyncio.run(scenario())
+    [line] = [x for x in coordinator.log_path.read_text().splitlines() if "bad cluster token" in x]
+    assert line.startswith("rejected node x?node admin connected?[2Jy") and len(line) < 200
+    assert "\nnode admin connected" not in coordinator.log_path.read_text()

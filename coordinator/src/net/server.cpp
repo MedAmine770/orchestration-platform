@@ -13,6 +13,7 @@
 #include "net/overloaded.hpp"
 #include "net/worker_session.hpp"
 #include "orch/job_record.hpp"
+#include "orch/log_text.hpp"
 
 namespace orch::net {
 
@@ -103,7 +104,8 @@ void Server::on_authenticated(const std::shared_ptr<WorkerSession>& session,
                               const protocol::Hello& hello) {
     auto& slot = workers_[session->node_id()];
     if (const auto previous = slot.lock(); previous && previous != session) {
-        std::cerr << "node " << session->node_id() << " reconnected; closing its old session\n";
+        std::cerr << "node " << log_text(session->node_id())
+                  << " reconnected; closing its old session\n";
         previous->close(kCloseReplaced, "replaced by a newer session");
     }
     slot = session;
@@ -121,7 +123,7 @@ void Server::on_closed(const WorkerSession& session) {
     // fail the node's jobs: the node is still connected.
     if (!is_current(session)) return;
     workers_.erase(session.node_id());
-    std::cerr << "node " << session.node_id() << " disconnected\n";
+    std::cerr << "node " << log_text(session.node_id()) << " disconnected\n";
     jobs_.node_lost(session.node_id(), Clock::now());
     flush();
 }
@@ -156,9 +158,10 @@ void Server::on_job_message(const WorkerSession& session, const protocol::Messag
                    },
                    message);
     if (result != MessageResult::accepted) {
-        std::cerr << "node " << node << ": "
+        std::cerr << "node " << log_text(node) << ": "
                   << (result == MessageResult::stale ? "stale" : "duplicate or out-of-order") << ' '
-                  << type << " for job " << ref.job_id << " attempt " << ref.attempt << '\n';
+                  << type << " for job " << log_text(ref.job_id) << " attempt " << ref.attempt
+                  << '\n';
     }
     flush();
 }
@@ -235,7 +238,8 @@ void Server::send(const Effect& effect) {
             const auto session = it == workers_.end() ? nullptr : it->second.lock();
             if (!session) return;
             if constexpr (std::is_same_v<std::decay_t<decltype(e)>, Disconnect>) {
-                std::cerr << "node " << e.node << " missed its heartbeats; declared dead\n";
+                std::cerr << "node " << log_text(e.node)
+                          << " missed its heartbeats; declared dead\n";
                 session->close(kCloseDead, "missed heartbeats");
             } else {
                 session->send(e.message);
