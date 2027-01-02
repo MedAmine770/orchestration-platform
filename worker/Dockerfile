@@ -2,9 +2,11 @@
 FROM python:3.12.11-slim-bookworm
 
 WORKDIR /app
-COPY pyproject.toml ./
+COPY pyproject.toml requirements.lock ./
 COPY orch_worker ./orch_worker
-RUN pip install --no-cache-dir . && useradd --system --uid 10001 worker
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
+    && pip install --no-cache-dir --no-deps --no-build-isolation . \
+    && useradd --system --uid 10001 worker
 COPY profiles ./profiles
 
 # Non-root by default. compose.yaml overrides this with root, because it
