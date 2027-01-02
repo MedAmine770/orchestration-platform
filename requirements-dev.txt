@@ -1,2 +1,2 @@
 # Developer tools, pinned so local runs and CI behave identically.
-clang-format==20.1.8
+clang-format==23.1.8
