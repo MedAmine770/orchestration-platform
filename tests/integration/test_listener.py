@@ -1,4 +1,8 @@
-"""A port that fails to accept a connection must go on to accept later ones."""
+"""A port that fails to accept a connection must go on to accept later ones.
+
+Don't run these against a UBSan build (debug-asan). Its check of virtual calls needs
+to open a pipe, so with no file descriptor left it reports valid objects as invalid.
+CI runs them against the TSan build, which has no such check."""
 
 import contextlib
 import socket
