@@ -183,7 +183,8 @@ class Agent:
 
         try:
             async with self.slots:
-                log.info("job %s attempt %d: running %s", key[0], key[1], spec["command"])
+                # Not the command: it can hold the job's code and data.
+                log.info("job %s attempt %d: running %s", key[0], key[1], spec.get("image"))
                 try:
                     outcome = await self.runtime.run(key[0], key[1], spec, on_started)
                 except asyncio.CancelledError:

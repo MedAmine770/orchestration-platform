@@ -6,6 +6,7 @@
 
 #include "net/overloaded.hpp"
 #include "net/server.hpp"
+#include "orch/log_text.hpp"
 
 namespace orch::net {
 
@@ -73,8 +74,8 @@ void WorkerSession::handle(std::string_view frame) {
     try {
         message = protocol::decode(frame);
     } catch (const protocol::ProtocolError& e) {
-        std::cerr << "node " << (node_id_.empty() ? "<unauthenticated>" : node_id_)
-                  << ": protocol error: " << e.what() << '\n';
+        std::cerr << "node " << (node_id_.empty() ? "<unauthenticated>" : log_text(node_id_))
+                  << ": protocol error: " << log_text(e.what(), 300) << '\n';
         // The close reason carries only the error code: it is ASCII, and the
         // frame's own text (which may contain arbitrary bytes) stays in our log.
         close(kCloseProtocol, protocol::to_string(e.code()));
@@ -93,8 +94,9 @@ void WorkerSession::handle(std::string_view frame) {
     std::visit(Overloaded{
                    [&](const protocol::Heartbeat&) { server_.on_heartbeat(*this); },
                    [&](const protocol::Unknown& u) {
-                       std::cerr << "node " << node_id_ << ": ignoring unknown message type '"
-                                 << u.type << "'\n";
+                       std::cerr << "node " << log_text(node_id_)
+                                 << ": ignoring unknown message type '" << log_text(u.type)
+                                 << "'\n";
                    },
                    [&](const protocol::Hello&) { close(kCloseProtocol, "duplicate hello"); },
                    [&](const protocol::Welcome&) { close(kCloseProtocol, "unexpected welcome"); },
@@ -109,15 +111,15 @@ void WorkerSession::handle(std::string_view frame) {
 void WorkerSession::handle_hello(const protocol::Hello& hello) {
     if (!server_.token_matches(hello.token)) {
         server_.metrics().auth_failures.inc();
-        std::cerr << "rejected node " << hello.node_id << ": bad cluster token\n";
+        std::cerr << "rejected node " << log_text(hello.node_id) << ": bad cluster token\n";
         close(kClosePolicy, "authentication failed");
         return;
     }
     authenticated_ = true;
     hello_timer_.cancel();
     node_id_ = hello.node_id;
-    std::cerr << "node " << node_id_ << " connected (" << hello.capabilities.cpus << " cpus, "
-              << hello.slots << " slots)\n";
+    std::cerr << "node " << log_text(node_id_) << " connected (" << hello.capabilities.cpus
+              << " cpus, " << hello.slots << " slots)\n";
 
     // welcome first: registering can place queued jobs on this node right
     // away, and the worker must see welcome before any assign.

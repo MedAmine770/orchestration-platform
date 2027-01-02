@@ -5,6 +5,7 @@ include(GoogleTest)
 add_executable(orch_tests
     api_test.cpp
     jobs_test.cpp
+    log_text_test.cpp
     metrics_test.cpp
     protocol_test.cpp
     scheduler_test.cpp
