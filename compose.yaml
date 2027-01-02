@@ -65,13 +65,13 @@ services:
               --profile, /app/profiles/sim-cuda.json, --token-file, /run/secrets/cluster_token]
 
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
     ports: ["127.0.0.1:9090:9090"]
     depends_on: [coordinator]
 
   grafana:
-    image: grafana/grafana:12.1.1
+    image: grafana/grafana:12.4.18@sha256:89a5cff883122647a8e6bedd628d747264cc657c0bdedc04e9e281388bff8dcc
     environment:
       # Anonymous read-only access and no login form: the dashboard opens with
       # zero clicks, and nothing can be edited except through the committed files.

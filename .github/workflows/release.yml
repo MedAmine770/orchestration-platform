@@ -3,21 +3,44 @@ name: Release images
 # Publishes the coordinator and worker images to GHCR for amd64 and arm64.
 # Each architecture builds on a native runner: the coordinator compiles its
 # vcpkg dependencies, which takes far too long under QEMU emulation.
+#
+# Only a commit that is on main and passed every required check is released. Each
+# image carries its SBOM and build provenance, and a signed attestation ties its
+# digest to the commit and to this workflow. To check one:
+#
+#   gh attestation verify oci://ghcr.io/medamine770/orch-coordinator@sha256:... \
+#     --repo MedAmine770/orchestration-platform
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 env:
   REGISTRY: ghcr.io/medamine770
 
 jobs:
+  gate:
+    name: commit is on main and passed CI
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: scripts/release_gate.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build:
+    needs: gate
+    permissions:
+      contents: read
+      packages: write
     name: ${{ matrix.image }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -44,13 +67,23 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           push: true
           tags: ${{ env.REGISTRY }}/orch-${{ matrix.image }}:${{ github.sha }}-${{ matrix.arch }}
-          cache-from: type=gha,scope=release-${{ matrix.image }}-${{ matrix.arch }}
-          cache-to: type=gha,scope=release-${{ matrix.image }}-${{ matrix.arch }},mode=max
+          # No cache: everything in a release is built from its own commit.
+          no-cache: true
+          sbom: true
+          provenance: mode=max
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
 
   manifest:
     name: multi-arch manifests
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+      id-token: write      # signs the attestation
+      attestations: write
     strategy:
       matrix:
         image: [coordinator, worker]
@@ -63,6 +96,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       # Consumers should pin the digest this prints, not the tag.
       - name: Publish the manifest
+        id: manifest
         env:
           IMAGE: ${{ env.REGISTRY }}/orch-${{ matrix.image }}
           SHA: ${{ github.sha }}
@@ -72,3 +106,11 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then tags+=(-t "$IMAGE:$REF"); fi
           docker buildx imagetools create "${tags[@]}" "$IMAGE:$SHA-amd64" "$IMAGE:$SHA-arm64"
           docker buildx imagetools inspect "$IMAGE:$SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$SHA" --format '{{.Manifest.Digest}}')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/orch-${{ matrix.image }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false

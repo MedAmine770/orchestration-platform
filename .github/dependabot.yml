@@ -10,9 +10,15 @@ updates:
   - package-ecosystem: docker
     directories: [/coordinator, /worker]
     schedule: { interval: weekly }
+    # New Ubuntu and Python versions are changes to make on purpose, not updates.
+    ignore:
+      - { dependency-name: ubuntu, update-types: ["version-update:semver-major", "version-update:semver-minor"] }
+      - { dependency-name: python, update-types: ["version-update:semver-major", "version-update:semver-minor"] }
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      - { dependency-name: "*", update-types: ["version-update:semver-major"] }
   - package-ecosystem: pip
     directories: [/, /worker, /tests/integration]
     schedule: { interval: weekly }

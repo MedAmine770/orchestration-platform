@@ -198,4 +198,11 @@ deploy/smoke.sh
 CI runs all of the above, plus TSan and a macOS build.
 
 Tagging `v*` publishes multi-arch coordinator and worker images to GHCR
-([`release.yml`](.github/workflows/release.yml)).
+([`release.yml`](.github/workflows/release.yml)). It refuses a commit that isn't on
+`main` or didn't pass every check. Each image carries its SBOM and build provenance, and
+an attestation that ties its digest to the commit it was built from:
+
+```sh
+gh attestation verify oci://ghcr.io/medamine770/orch-coordinator:v0.3.0 \
+  --repo MedAmine770/orchestration-platform
+```
