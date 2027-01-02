@@ -179,12 +179,12 @@ visible as a job that stays `QUEUED` in `GET /v1/jobs` while others pass it.
 | `UNSCHEDULABLE` | **No eligible node is connected**; waiting for one to join | — |
 | `ASSIGNED` | `assign` sent; waiting for `ack` | `T_ack` (default 2 s) |
 | `STARTING` | Acked; worker is pulling the image / creating the container | `T_start` (default 120 s) |
-| `RUNNING` | Worker reported `started` | none (worker enforces `max_runtime_s`) |
+| `RUNNING` | Worker reported `started` | `max_runtime_s` + `--run-grace-s` (default 120 s), for a worker that fails to enforce `max_runtime_s` itself |
 | `SUCCEEDED` / `FAILED` / `LOST` / `CANCELLED` | Terminal | — |
 
 An **eligible** node is connected (not `DEAD`), has the job's required capabilities, and
-is not in the job's `rejected_by` set (§5.3). Both timers are configurable
-(`--ack-timeout`, `--start-timeout`). `T_start` is generous because pulling a large
+is not in the job's `rejected_by` set (§5.3). The timers are configurable
+(`--ack-timeout-ms`, `--start-timeout-ms`, `--run-grace-s`). `T_start` is generous because pulling a large
 CUDA image can take more than a minute.
 
 The state machine is implemented as pure logic (`jobs`): every event takes the current
@@ -235,6 +235,7 @@ land in `UNSCHEDULABLE`.
 | `T_start` expires (worker also sent `cancel`) | infrastructure | yes |
 | Worker `reject` (e.g. no free slot, draining, runtime unavailable) | placement | **no** |
 | Non-zero exit, `max_runtime_s` exceeded, image not found | job | — (→ `FAILED`, no retry) |
+| No result by the run deadline (worker also sent `cancel`) | job | — (→ `FAILED`, no retry): the work may have been done |
 
 **Reject rule.** A reject means the worker did no work, so it doesn't spend the retry
 budget. The rejecting node's ID is added to the job's `rejected_by` set, and **that node

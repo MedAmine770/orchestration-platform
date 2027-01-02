@@ -2,6 +2,8 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ostream>
@@ -153,10 +155,10 @@ TEST_F(JobsTest, HappyPathRecordsExactLatenciesAndFreesTheSlot) {
 
     EXPECT_EQ(started("a", "j1", 1, t0 + 40ms, /*pulled=*/false), MessageResult::accepted);
     EXPECT_EQ(job("j1").state, JobState::running);
-    // The worker enforces max_runtime_s; only the node's heartbeat deadline is left.
-    EXPECT_EQ(jobs.next_deadline(), t0 + 1h);
+    EXPECT_EQ(jobs.next_deadline(), t0 + 40ms + 60s + 120s);  // max_runtime_s plus the grace
 
     EXPECT_EQ(finished("a", "j1", 1, 0, t0 + 1s), MessageResult::accepted);
+    EXPECT_EQ(jobs.next_deadline(), t0 + 1h);  // only the node's heartbeat deadline is left
     EXPECT_EQ(job("j1").state, JobState::succeeded);
     EXPECT_EQ(job("j1").exit_code, 0);
     EXPECT_EQ(registry.find("a")->free_slots(), 1u);
@@ -446,6 +448,72 @@ TEST_F(JobsTest, CancellingAQueuedJobSendsNothing) {
     EXPECT_EQ(effects(), std::vector<Effect>{});
 }
 
+// ---- The run deadline: max_runtime_s (60 s here) plus 120 s of grace ----------
+
+TEST_F(JobsTest, ASilentRunningJobFailsAtItsDeadlineAndFreesTheSlot) {
+    jobs.node_joined("a", caps(), 1, t0);
+    submit("j1");
+    submit("j2");  // QUEUED behind j1
+    ack("a", "j1", 1, t0);
+    started("a", "j1", 1, t0 + 1s);
+    effects();
+    EXPECT_EQ(jobs.next_deadline(), t0 + 181s);
+
+    jobs.tick(t0 + 181s - 1ns);
+    EXPECT_EQ(job("j1").state, JobState::running);
+    jobs.tick(t0 + 181s);
+    EXPECT_EQ(job("j1").state, JobState::failed);
+    EXPECT_EQ(job("j1").reason, "run deadline exceeded");
+    EXPECT_EQ(job("j1").retries_used, 0u);  // never run twice
+    EXPECT_EQ(finished_total("failed"), 1u);
+    // The worker is told to stop, and its slot goes to the next job.
+    EXPECT_EQ(effects(), (std::vector<Effect>{cancel_to("a", "j1", 1), assign_to("a", "j2", 1)}));
+
+    // Its result is too late.
+    EXPECT_EQ(finished("a", "j1", 1, 0, t0 + 182s), MessageResult::stale);
+    EXPECT_EQ(job("j1").state, JobState::failed);
+}
+
+TEST_F(JobsTest, AResultWithinTheGraceCounts) {
+    jobs.node_joined("a", caps(), 1, t0);
+    submit("j1");
+    ack("a", "j1", 1, t0);
+    started("a", "j1", 1, t0);
+    jobs.tick(t0 + 179s);  // it ran for 60 s, and has been delivering results since
+    EXPECT_EQ(finished("a", "j1", 1, 0, t0 + 179s), MessageResult::accepted);
+    EXPECT_EQ(job("j1").state, JobState::succeeded);
+    jobs.tick(t0 + 181s);
+    EXPECT_EQ(finished_total("failed"), 0u);
+}
+
+TEST_F(JobsTest, ARetryGetsItsOwnDeadline) {
+    jobs.node_joined("a", caps(), 1, t0);
+    submit("j1");
+    ack("a", "j1", 1, t0);
+    started("a", "j1", 1, t0);
+    jobs.node_lost("a", t0 + 100s);
+    EXPECT_EQ(job("j1").started_at, std::nullopt);
+    jobs.node_joined("b", caps(), 1, t0 + 100s);
+    ack("b", "j1", 2, t0 + 100s);
+    started("b", "j1", 2, t0 + 100s);
+    jobs.tick(t0 + 181s);  // the first attempt's deadline
+    EXPECT_EQ(job("j1").state, JobState::running);
+    jobs.tick(t0 + 280s);
+    EXPECT_EQ(job("j1").state, JobState::failed);
+}
+
+TEST_F(JobsTest, TheLongestPossibleJobHasADeadlineInTheFuture) {
+    auto s = spec();
+    s.max_runtime_s = std::numeric_limits<std::uint32_t>::max();
+    jobs.submit(submission("j1", s), t0);
+    jobs.node_joined("a", caps(), 1, t0);
+    ack("a", "j1", 1, t0);
+    started("a", "j1", 1, t0);
+    jobs.tick(t0 + 30min);
+    EXPECT_EQ(job("j1").state, JobState::running);
+    EXPECT_GT(*job("j1").deadline, t0 + 24h);
+}
+
 // ---- Failure detection and reconciliation (DESIGN.md §10, §7.3) ---------------
 
 namespace {
@@ -552,11 +620,17 @@ namespace {
 // One coordinator's worth of core state. Recovery tests build a "before"
 // world, then restore its jobs (through their durable form) into "after".
 struct World {
+    std::chrono::system_clock::time_point wall{1'800'000'000s};
+    orch::JobsConfig config() {
+        orch::JobsConfig c;
+        c.wall_clock = [this] { return wall; };
+        return c;
+    }
     orch::metrics::Registry metrics_registry;
     orch::CoordinatorMetrics metrics{metrics_registry};
     orch::Registry registry{metrics};
     orch::LeastLoaded policy;
-    orch::Jobs jobs{orch::JobsConfig{}, registry, policy, metrics};
+    orch::Jobs jobs{config(), registry, policy, metrics};
 
     const Job& job(const std::string& id) { return *jobs.find(id); }
     void run(const std::string& node, const std::string& id, Clock::time_point at) {
@@ -657,9 +731,69 @@ TEST(Recovery, AReclaimedJobKeepsItsAttemptAndRecordsNoLatencyAcrossTheOutage) {
     EXPECT_EQ(after.job("acked-lost").attempts.at(0).start_latency, std::nullopt);
     EXPECT_EQ(after.metrics.start_latency_cached.snapshot().count, 0u);
 
-    after.jobs.heartbeat("a", t1 + 1h - 1s);  // a stays healthy
-    after.jobs.tick(t1 + 1h);                 // the window has long closed: nothing is requeued
+    after.jobs.heartbeat("a", t1 + 29s);  // a stays healthy
+    after.jobs.tick(t1 + 30s);            // the window has long closed: nothing is requeued
     EXPECT_EQ(after.job("acked-lost").state, JobState::running);
+}
+
+// Restarts after `outage`, with the job reclaimed at once. Returns how much longer it
+// may run, out of 180 s.
+Clock::duration remaining_after(std::chrono::seconds outage, bool stored_by_an_older_version) {
+    const Clock::time_point t0{};
+    World before;
+    before.jobs.node_joined("a", caps(), 1, t0);
+    before.jobs.submit(submission("j1", spec()), t0);
+    before.run("a", "j1", t0);
+
+    World after;
+    after.wall = before.wall + outage;
+    Job restored = orch::decode_job(orch::encode_job(before.job("j1")));
+    EXPECT_EQ(restored.started_at, before.wall);
+    if (stored_by_an_older_version) restored.started_at.reset();
+    after.jobs.restore({restored}, t0);
+    after.jobs.node_joined("a", caps(), 1, t0, {{"j1", 1}});
+    return *after.job("j1").deadline - t0;
+}
+
+TEST(Recovery, TheRunDeadlineCountsTimeFromBeforeTheRestart) {
+    EXPECT_EQ(remaining_after(100s, false), 80s);
+    EXPECT_EQ(remaining_after(1h, false), 0s);     // long past: fails at the next tick
+    EXPECT_EQ(remaining_after(-1h, false), 180s);  // the clock went back: never extended
+    EXPECT_EQ(remaining_after(100s, true), 180s);  // no start time was stored
+}
+
+TEST(Recovery, AJobPastItsDeadlineEndsEvenIfItsWorkerNeverReturns) {
+    const Clock::time_point t0{};
+    World before;
+    before.jobs.node_joined("a", caps(), 1, t0);
+    before.jobs.submit(submission("j1", spec()), t0);
+    before.run("a", "j1", t0);
+
+    World after;
+    after.wall = before.wall + 1h;
+    restart(before, after, t0);
+    after.jobs.tick(t0);
+    EXPECT_EQ(after.job("j1").state, JobState::failed);
+    EXPECT_EQ(after.job("j1").reason, "run deadline exceeded");
+    after.jobs.tick(t0 + 10s);  // the recovery window closes: still failed, not requeued
+    EXPECT_EQ(after.job("j1").state, JobState::failed);
+
+    // The worker turns up, still running it: told to stop.
+    after.jobs.take_effects();
+    after.jobs.node_joined("a", caps(), 1, t0 + 11s, {{"j1", 1}});
+    EXPECT_EQ(after.jobs.take_effects(), (std::vector<Effect>{SendCancel{"a", {{"j1", 1}}}}));
+}
+
+// A record written by v0.2.0, byte for byte as that version's encode_job orders it.
+TEST(JobRecord, ReadsRecordsFromBeforeTheRunDeadline) {
+    const Job job = orch::decode_job(
+        R"({"accelerator":"cpu","attempt":1,"attempts":[{"dispatch_latency_ns":5,"image_pulled":false,)"
+        R"("node":"a","number":1,"outcome":"","queue_wait_ns":5,"spans_restart":false,)"
+        R"("start_latency_ns":5}],"command":["true"],"exit_code":null,"id":"old","idempotency_key":null,)"
+        R"("image":"alpine:3.20","max_retries":2,"max_runtime_s":60,"min_gpu_mem_mb":0,"node":"a",)"
+        R"("reason":"","rejected_by":[],"retries_used":0,"seq":0,"state":"running","v":1})");
+    EXPECT_EQ(job.state, JobState::running);
+    EXPECT_EQ(job.started_at, std::nullopt);
 }
 
 TEST(Recovery, AnUnclaimedJobIsRequeuedWhenTheWindowCloses) {

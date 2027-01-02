@@ -36,6 +36,8 @@ constexpr std::string_view kUsage = R"(usage: coordinator [options]
   --heartbeat-interval-ms N heartbeat interval sent to workers (default 1000)
   --ack-timeout-ms N        T_ack: time a worker has to ack an assign (default 2000)
   --start-timeout-ms N      T_start: time from ack to started (default 120000)
+  --run-grace-s N           time past its max_runtime_s a running job has to report
+                            its result, which includes delivering it (default 120)
   --suspect-after-ms N      no heartbeat for N ms: no new placements (default 3000)
   --dead-after-ms N         no heartbeat for N ms: node dead, jobs requeued (default 5000)
   --token-file PATH         read the cluster token from PATH
@@ -105,6 +107,8 @@ Options parse_args(int argc, char** argv) {
         } else if (flag == "--start-timeout-ms") {
             config.jobs.start_timeout =
                 std::chrono::milliseconds(parse_number(flag, value, 3'600'000));
+        } else if (flag == "--run-grace-s") {
+            config.jobs.run_grace = std::chrono::seconds(parse_number(flag, value, 86'400));
         } else if (flag == "--suspect-after-ms") {
             config.jobs.suspect_after =
                 std::chrono::milliseconds(parse_number(flag, value, 600'000));

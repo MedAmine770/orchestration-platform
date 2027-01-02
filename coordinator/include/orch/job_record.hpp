@@ -3,7 +3,8 @@
 // A job's durable form: the whole Job as one JSON document, stored in the
 // jobs.doc column (DESIGN.md §8.1). Steady-clock times (submitted_at,
 // queued_at, assigned_at, deadline) are not stored: they mean nothing to
-// another process. Restore sets them from the restart time.
+// another process. Restore sets them from the restart time, and the run deadline
+// from started_at, which is wall-clock time.
 
 #include <stdexcept>
 #include <string>

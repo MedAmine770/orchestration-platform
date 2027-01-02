@@ -30,6 +30,11 @@ json duration_json(const std::optional<Clock::duration>& d) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(*d).count();
 }
 
+json wall_time_json(const std::optional<std::chrono::system_clock::time_point>& t) {
+    if (!t) return nullptr;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(t->time_since_epoch()).count();
+}
+
 std::optional<Clock::duration> duration_from(const json& v) {
     if (v.is_null()) return std::nullopt;
     return std::chrono::duration_cast<Clock::duration>(
@@ -79,6 +84,7 @@ std::string encode_job(const Job& job) {
         {"rejected_by", job.rejected_by},
         {"node", optional_json(job.node)},
         {"exit_code", optional_json(job.exit_code)},
+        {"started_at_ms", wall_time_json(job.started_at)},
         {"attempts", std::move(attempts)},
     }
         .dump();
@@ -109,6 +115,11 @@ Job decode_job(std::string_view doc) {
         job.rejected_by = j.at("rejected_by").get<std::set<NodeId>>();
         job.node = optional_from<NodeId>(j.at("node"));
         job.exit_code = optional_from<std::int32_t>(j.at("exit_code"));
+        // Added in v0.3.0: absent from older records, and ignored by older versions.
+        if (const auto it = j.find("started_at_ms"); it != j.end() && !it->is_null()) {
+            job.started_at = std::chrono::system_clock::time_point(
+                std::chrono::milliseconds(it->get<std::int64_t>()));
+        }
         for (const json& a : j.at("attempts")) {
             Attempt& attempt = job.attempts.emplace_back();
             attempt.number = a.at("number").get<std::uint32_t>();
