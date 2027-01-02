@@ -114,6 +114,8 @@ class Server {
     std::mt19937_64 rng_;  // job ids only; not a security boundary
     Api api_;
     boost::asio::steady_timer deadline_timer_;
+    boost::asio::steady_timer accept_retry_;  // one for each port
+    boost::asio::steady_timer admin_accept_retry_;
 
     // Messages and replies in event order, each waiting until its event's
     // batch (if it had one) is committed. Store completions arrive in

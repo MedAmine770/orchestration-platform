@@ -137,7 +137,7 @@ jobs:
       # Against the ASan binary: a memory error in session code makes the
       # coordinator exit non-zero on SIGTERM, which fails the test.
       - name: Set up Python
-        if: runner.os == 'Linux' && matrix.preset == 'debug-asan'
+        if: runner.os == 'Linux'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
@@ -149,7 +149,18 @@ jobs:
         run: |
           pip install --require-hashes -r tests/integration/requirements.lock
           pip install --no-deps --no-build-isolation -e worker
-          python -m pytest -q tests/integration
+          python -m pytest -q tests/integration --ignore tests/integration/test_listener.py
+
+      # These use up every file descriptor, which breaks UBSan's own checks (see
+      # the file), so they run here instead.
+      - name: Integration tests that exhaust file descriptors
+        if: runner.os == 'Linux' && matrix.preset == 'debug-tsan'
+        env:
+          ORCH_COORDINATOR_BIN: coordinator/build/debug-tsan/coordinator
+        run: |
+          pip install --require-hashes -r tests/integration/requirements.lock
+          pip install --no-deps --no-build-isolation -e worker
+          python -m pytest -q tests/integration/test_listener.py
 
       # Validate our hand-written exposition format with Prometheus's own
       # parser and linter. Once per run is enough: the output doesn't depend
