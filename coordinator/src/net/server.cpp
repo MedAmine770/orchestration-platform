@@ -1,5 +1,6 @@
 #include "net/server.hpp"
 
+#include <cstring>
 #include <iostream>
 #include <tuple>
 #include <type_traits>
@@ -82,7 +83,10 @@ void Server::accept(tcp::acceptor& acceptor, Listener listener) {
         if (ec) {
             // Usually out of file descriptors, which passes. Not listening again would
             // leave this port dead until a restart; retrying at once would spin.
-            std::cerr << "accept failed: " << ec.message() << "; listening again shortly\n";
+            // strerror, not ec.message(): with no descriptor left, UBSan can't check the
+            // latter's virtual call and reports a valid object as invalid.
+            std::cerr << "accept failed: " << std::strerror(ec.value())
+                      << "; listening again shortly\n";
             const auto pause = std::make_shared<asio::steady_timer>(ioc_, kAcceptRetryDelay);
             pause->async_wait([this, &acceptor, listener, pause](boost::system::error_code stop) {
                 if (!stop) accept(acceptor, listener);
