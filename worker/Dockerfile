@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12.11-slim-bookworm
+FROM python:3.15.3-slim-bookworm
 
 WORKDIR /app
 COPY pyproject.toml requirements.lock ./
