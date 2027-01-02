@@ -1,6 +1,5 @@
 #include "net/server.hpp"
 
-#include <cstring>
 #include <iostream>
 #include <tuple>
 #include <type_traits>
@@ -48,7 +47,9 @@ Server::Server(asio::io_context& ioc, ServerConfig config, const metrics::Regist
       jobs_(config_.jobs, nodes_, policy_, metrics),
       rng_(std::random_device{}()),
       api_(jobs_, nodes_, [this] { return uuid_v4(rng_); }),
-      deadline_timer_(ioc) {
+      deadline_timer_(ioc),
+      accept_retry_(ioc),
+      admin_accept_retry_(ioc) {
     if (config_.admin_port) {
         admin_acceptor_.emplace(
             ioc, tcp::endpoint(asio::ip::make_address(config_.bind_address), *config_.admin_port));
@@ -83,12 +84,11 @@ void Server::accept(tcp::acceptor& acceptor, Listener listener) {
         if (ec) {
             // Usually out of file descriptors, which passes. Not listening again would
             // leave this port dead until a restart; retrying at once would spin.
-            // strerror, not ec.message(): with no descriptor left, UBSan can't check the
-            // latter's virtual call and reports a valid object as invalid.
-            std::cerr << "accept failed: " << std::strerror(ec.value())
-                      << "; listening again shortly\n";
-            const auto pause = std::make_shared<asio::steady_timer>(ioc_, kAcceptRetryDelay);
-            pause->async_wait([this, &acceptor, listener, pause](boost::system::error_code stop) {
+            std::cerr << "accept failed: " << ec.message() << "; listening again shortly\n";
+            asio::steady_timer& pause =
+                listener == Listener::admin ? admin_accept_retry_ : accept_retry_;
+            pause.expires_after(kAcceptRetryDelay);
+            pause.async_wait([this, &acceptor, listener](boost::system::error_code stop) {
                 if (!stop) accept(acceptor, listener);
             });
             return;
