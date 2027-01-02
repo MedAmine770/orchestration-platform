@@ -22,6 +22,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/check_workflows.py
+      - run: scripts/check_locks.py
       - run: scripts/release_gate.py --self-test
 
   format:
