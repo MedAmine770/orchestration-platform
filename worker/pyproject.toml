@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "docker==7.1.0",
     "psutil==7.0.0",
-    "websockets==15.0.1",
+    "websockets==17.4",
 ]
 
 [project.optional-dependencies]
